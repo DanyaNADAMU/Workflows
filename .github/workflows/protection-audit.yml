@@ -2,7 +2,7 @@ name: Main Protection Audit
 
 # Reusable configuration-drift auditor for the main-branch protection
 # invariant, invoked as
-#   uses: Danyanadamu/Workflows/.github/workflows/protection-audit.yml@v1
+#   uses: Danyanadamu/Workflows/.github/workflows/protection-audit.yml@v1.1
 # The branch-protection rules ("no force pushes, no deletions, linear
 # history, enforce for admins") and the release-tag ruleset are manual
 # state on GitHub's side: nothing reconciles them with the rules the
