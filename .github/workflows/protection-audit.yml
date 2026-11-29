@@ -71,11 +71,23 @@ jobs:
           echo "branch protection OK: $actual"
 
           # --- release tag ruleset ---
+          # The LIST endpoint returns only id/name/target/enforcement, and the
+          # per-repository rulesets page has no conditions at all, so a
+          # listing cannot prove which refs a ruleset covers. Selection
+          # therefore goes by target and the pattern is verified on the
+          # ruleset fetched by id, which does return `conditions`.
           pattern=$(jq -r '.tag_ruleset.include[0]' "$expected")
           want_rules=$(jq -c '.tag_ruleset.rules | sort' "$expected")
-          ruleset=$(api "https://api.github.com/repos/$repo/rulesets?per_page=100" \
-            | jq -c --arg p "$pattern" \
-                '[.[] | select(.target == "tag") | select(.conditions.ref_name.include | index($p))] | first // empty')
+          ruleset=""
+          for id in $(api "https://api.github.com/repos/$repo/rulesets?per_page=100" \
+                        | jq -r '.[] | select(.target == "tag") | .id'); do
+            candidate=$(api "https://api.github.com/repos/$repo/rulesets/$id")
+            if [ "$(echo "$candidate" \
+                   | jq -r --arg p "$pattern" '.conditions.ref_name.include // [] | if index($p) then "yes" else "no" end')" = "yes" ]; then
+              ruleset=$candidate
+              break
+            fi
+          done
           if [ -z "$ruleset" ]; then
             echo "::error::No active tag ruleset matching '$pattern' — release tags are unprotected (force-move/delete possible)."
             exit 1
