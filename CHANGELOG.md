@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.1] - 2026-11-29
+
+### Fixed
+- **`protection-audit.yml` could never verify a tag ruleset**: the selector
+  read `conditions.ref_name` from `GET /repos/{repo}/rulesets`, whose list
+  payload carries only `id`/`name`/`target`/`enforcement` — so every consumer
+  with an active `protect-release-tags` ruleset was reported as unprotected.
+  Selection now goes by target and the ref pattern is checked on the ruleset
+  fetched by id, where `conditions` are real. The defect stayed invisible
+  while the job exited early with a warning for want of the admin PAT.
+  Verified against all seven consumers before tagging.
+
 ### Added
 - `sast.yml`: reusable CodeQL static analysis — first-party SAST, free on
   the organization's public-by-design repositories, with taint-flow
