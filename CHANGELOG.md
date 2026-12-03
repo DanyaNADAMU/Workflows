@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`AGENTS.md` carries the ruleset marker** (`ruleset: 2`, `class: content`),
+  so `repo-audit.sh` can tell this repository's state instead of reporting it
+  as unversioned. Content class: there is no runtime to stage.
+
 ### Added
 - **`staging-gate.yml`**: required status check that refuses to let a PR reach
   `main` without proof that *this* head SHA ran on staging — a successful
