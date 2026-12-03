@@ -1,0 +1,106 @@
+name: Rollback Service
+
+# Deliberate rollback to a previous release. Two things make this different
+# from "deploy an older tag":
+#
+#   1. The target is a tag, resolved to an immutable digest — no rebuild, no
+#      retag, so a rollback cannot introduce an artifact that never shipped.
+#   2. The deployment being rolled *away from* is marked failed, so the
+#      `last_good` computation (scripts/last-good.sh) can never promote it
+#      later. Without that mark, the second incident would roll back into the
+#      version the first incident escaped.
+#
+# `main` is not rolled back: the bad change still sits in history and must be
+# removed by a follow-up commit, otherwise the next release re-ships it.
+#
+# Caller pattern (workflow_dispatch wrapper in the calling repository):
+#   rollback:
+#     permissions:
+#       contents: read
+#       packages: read
+#       deployments: write
+#     uses: Danyanadamu/Workflows/.github/workflows/rollback.yml@v1
+#     with:
+#       tag: ${{ inputs.tag }}
+#       service: my-service
+#       host: ${{ vars.PROD_HOST }}
+#       port: ${{ vars.PROD_PORT }}
+#       user: apps
+#     secrets:
+#       deploy_key: ${{ secrets.PROD_DEPLOY_KEY }}
+#       host_key: ${{ secrets.PROD_DEPLOY_HOST_KEY }}
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to restore (e.g. v1.2.2)
+        type: string
+        required: true
+      service:
+        description: Service name, used for recording and evidence
+        type: string
+        required: true
+      host:
+        description: Production host
+        type: string
+        required: true
+      port:
+        description: SSH port
+        type: string
+        default: "22"
+      user:
+        description: Service user on the target
+        type: string
+        required: true
+      verify_provenance:
+        description: Verify the Sigstore attestation of the restored image
+        type: boolean
+        default: true
+    secrets:
+      deploy_key:
+        required: true
+      host_key:
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+  deployments: write
+
+jobs:
+  mark-superseded:
+    # Runs before the restore so that a crash mid-rollback leaves the bad
+    # release marked failed rather than still eligible for promotion.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Mark the current production deployment as failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/deployments?environment=production&per_page=20" > deployments.json
+          current=$(jq -r '[.[] | select(.ref != env.TARGET_TAG)] | sort_by(.created_at) | reverse | .[0].id // empty' deployments.json)
+          if [ -z "$current" ]; then
+            echo "no differing production deployment to mark; nothing to do"
+            exit 0
+          fi
+          jq -n --arg desc "rolled back to $TARGET_TAG" \
+            '{state: "failure", description: $desc}' > status.json
+          gh api -X POST "repos/$REPO/deployments/$current/statuses" --input status.json > /dev/null
+          echo "deployment $current marked failed (rolled back to $TARGET_TAG)"
+
+  restore:
+    needs: mark-superseded
+    uses: ./.github/workflows/deploy.yml
+    with:
+      image: ghcr.io/${{ github.repository }}:${{ inputs.tag }}
+      host: ${{ inputs.host }}
+      port: ${{ inputs.port }}
+      user: ${{ inputs.user }}
+      environment: production
+      evidence: false
+      verify_provenance: ${{ inputs.verify_provenance }}
+    secrets: inherit

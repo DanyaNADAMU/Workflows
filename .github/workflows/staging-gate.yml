@@ -1,0 +1,183 @@
+name: Staging Gate
+
+# Required status check for service and artifact repositories: production-like
+# code may not reach `main` without proof that this exact commit ran on the
+# staging contour.
+#
+# Why a gate and not a review checkbox: "tested on staging" is unfalsifiable
+# once it lives in a human promise. The check is keyed to the PR head SHA, so a
+# later commit cannot inherit the previous commit's proof.
+#
+# What counts as proof:
+#   * a successful `staging` deployment of the head SHA (GitHub Deployment
+#     record created by the caller job's `environment: staging`), AND
+#   * a `staging-evidence` artifact attached to a workflow run for that SHA
+#     (the deploy workflow uploads it when `evidence: true`).
+#
+# Two bypasses exist, both computed from the diff, never asserted by a human:
+#   * docs-only: nothing deployable changed;
+#   * rules-only in Agent: the change is agent rules/skills, which are not in
+#     the image; those PRs prove themselves through the `context-budget` and
+#     `rules-stage` checks instead.
+#
+# Caller pattern (job in the calling repository):
+#   staging-gate:
+#     if: github.event_name == 'pull_request'
+#     permissions:
+#       contents: read
+#       actions: read
+#       deployments: read
+#       pull-requests: read
+#     uses: Danyanadamu/Workflows/.github/workflows/staging-gate.yml@v1
+#     with:
+#       pr_number: ${{ github.event.pull_request.number }}
+#       head_sha: ${{ github.event.pull_request.head.sha }}
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: Pull request number
+        type: string
+        required: true
+      head_sha:
+        description: Head commit of the pull request
+        type: string
+        required: true
+      class:
+        description: Project class from AGENTS.md front-matter
+        type: string
+        default: service
+      required_checks:
+        description: Check-run names that substitute for a staging deploy on rules-only PRs
+        type: string
+        default: "context-budget,rules-stage"
+
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+  pull-requests: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Classify the diff
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.class }}" = "content" ]; then
+            echo "content project: no staging contour, gate is not applicable"
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The files endpoint caps at 3000 entries; a truncated listing means
+          # we cannot prove the diff is docs-only, so it is treated as code.
+          gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate \
+            --jq '.[].filename' > files.txt
+          count=$(wc -l < files.txt | tr -d ' ')
+
+          docs_only=1
+          rules_only=1
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              *.md|docs/*) ;;
+              *) docs_only=0 ;;
+            esac
+            case "$f" in
+              AGENTS*.md|skills/*|scripts/*|tests/*|docs/*) ;;
+              *) rules_only=0 ;;
+            esac
+          done < files.txt
+
+          if [ "$count" -ge 3000 ]; then
+            docs_only=0
+            rules_only=0
+          fi
+
+          if [ "$docs_only" -eq 1 ]; then
+            echo "docs-only diff: nothing deployable changed"
+            echo "mode=docs" >> "$GITHUB_OUTPUT"
+          elif [ "$rules_only" -eq 1 ]; then
+            echo "rules-only diff: proof comes from rule checks, not the image"
+            echo "mode=rules" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=deploy" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Rules-only proof
+        if: steps.diff.outputs.mode == 'rules'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.head_sha }}
+          REQUIRED: ${{ inputs.required_checks }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" > checks.json
+          jq -r '.check_runs[] | [.name, .conclusion] | @tsv' checks.json > checks.tsv
+          missing=0
+          IFS=',' read -r -a wanted <<< "$REQUIRED"
+          for name in "${wanted[@]}"; do
+            name=$(printf '%s' "$name" | tr -d ' ')
+            [ -z "$name" ] && continue
+            conclusion=$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' checks.tsv | tail -n 1)
+            if [ "$conclusion" != "success" ]; then
+              echo "::error::required check '$name' is '${conclusion:-absent}' for $SHA"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          echo "rules-only proof satisfied: $REQUIRED"
+
+      - name: Staging deployment proof
+        if: steps.diff.outputs.mode == 'deploy'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.head_sha }}
+        run: |
+          set -euo pipefail
+          # Newest 100 deployments for the staging environment. A deployment
+          # is proof only when its `sha` equals the PR head and at least one
+          # status reached `success`.
+          gh api "repos/$REPO/deployments?environment=staging&per_page=100" > deployments.json
+          jq -r --arg sha "$SHA" '.[] | select(.sha == $sha) | .id' deployments.json > deployment_ids.txt
+          if [ ! -s deployment_ids.txt ]; then
+            echo "::error::no staging deployment found for $SHA — deploy the branch before opening the PR"
+            exit 1
+          fi
+
+          ok=0
+          while IFS= read -r id; do
+            gh api "repos/$REPO/deployments/$id/statuses?per_page=100" > statuses.json
+            state=$(jq '[.[] | select(.state == "success")] | length' statuses.json)
+            if [ "$state" -gt 0 ]; then
+              ok=1
+              break
+            fi
+          done < deployment_ids.txt
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::staging deployment for $SHA never succeeded"
+            exit 1
+          fi
+
+          # A deployment record proves the roll happened; the evidence file
+          # proves it was observed (health, smokes, logs). Both are required:
+          # a green deploy with no evidence is exactly the failure D18 bans.
+          gh api "repos/$REPO/actions/artifacts?name=staging-evidence&per_page=100" > artifacts.json
+          evidence=$(jq --arg sha "$SHA" \
+            '[.artifacts[] | select(.expired == false) | select(.workflow_run.head_sha == $sha)] | length' artifacts.json)
+          if [ "$evidence" -eq 0 ]; then
+            echo "::error::no staging-evidence artifact for $SHA — the deploy must run with evidence: true"
+            exit 1
+          fi
+
+          echo "staging proof OK for $SHA"

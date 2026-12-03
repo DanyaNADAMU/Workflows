@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`staging-gate.yml`**: required status check that refuses to let a PR reach
+  `main` without proof that *this* head SHA ran on staging — a successful
+  `staging` Deployment record plus a `staging-evidence` artifact. Two bypasses
+  are computed from the diff, never asserted by a human: docs-only, and
+  rules-only (agent rules/skills, proven by `context-budget`/`rules-stage`
+  check runs instead of an image deploy). A later commit cannot inherit an
+  earlier commit's proof, because the check is keyed to the SHA.
+- **`changelog-guard.yml`**: the release precheck only proves a `CHANGELOG`
+  section exists at tag time — long after the author forgot what changed. This
+  moves the obligation to the PR that makes the change, with `skip-changelog`
+  as the labelled escape hatch.
+- **`rollback.yml`**: restores a previous release by resolving its tag to an
+  immutable digest, and marks the release being escaped from as failed so
+  `last_good` can never promote it later. `main` is not rolled back — the bad
+  change still needs a follow-up commit or the next release re-ships it.
+- **`scripts/last-good.sh`**: derives the rollback target from production
+  Deployment history (successful, soaked, never marked failed) instead of
+  "previously running", which after a manual rollback is the broken version.
+
+### Changed
+- **`deploy.yml` now records where it deployed**: `environment` became a
+  required input and the job runs under it, so staging deploys produce the
+  Deployment record the gate trusts and production deploys produce the history
+  `last_good.sh` reads. `evidence: true` uploads `staging-evidence.json`
+  (SHA, digest, target, timestamp) — the second half of staging proof.
+  Recording had to be explicit: without `environment:` GitHub stores no
+  deployment at all, which is why neither gate nor rollback could be built
+  before.
+- **`protection-audit.yml` projects `required_status_checks`**: the contract
+  could previously drift by deleting the one setting that actually blocks a
+  merge, and the audit would still report no drift. Contexts are sorted on
+  both sides; `expected_path` lets a caller audit a class-specific contract.
+
 ## [v1.1] - 2026-11-29
 
 ### Fixed
