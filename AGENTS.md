@@ -1,3 +1,12 @@
+---
+project: Workflows
+ruleset: 2
+class: content
+staging: none
+production: none
+summary: Public catalog of reusable GitHub Actions workflows pinned by callers.
+---
+
 # Workflows — Project Agent Rules
 
 ## What This Project Is
