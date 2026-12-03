@@ -19,6 +19,11 @@ name: Main Protection Audit
 # blocks pipelines.
 on:
   workflow_call:
+    inputs:
+      expected_path:
+        description: Path to the committed expected-protection contract
+        type: string
+        default: .github/protection-expected.json
     secrets:
       protection_token:
         description: Fine-grained read-only PAT with administration:read for this repo
@@ -47,7 +52,7 @@ jobs:
             exit 0
           fi
           repo="$GITHUB_REPOSITORY"
-          expected=".github/protection-expected.json"
+          expected="${{ inputs.expected_path }}"
           if [ ! -f "$expected" ]; then
             echo "::error::$expected is missing: commit the expected protection contract before enabling the audit"
             exit 1
@@ -56,12 +61,24 @@ jobs:
           api() { curl -sf -H "Authorization: Bearer $PAT" -H "Accept: application/vnd.github+json" "$1"; }
 
           # --- branch protection ---
+          # required_status_checks is projected too, because it is the only
+          # part of the contract that actually blocks a merge. Without it the
+          # staging gate could be silently removed and the audit would still
+          # report "no drift". Contexts are sorted on both sides so the
+          # comparison is order-insensitive.
           actual=$(api "https://api.github.com/repos/$repo/branches/$branch/protection" \
             | jq '{enforce_admins: .enforce_admins.enabled,
                    required_linear_history: .required_linear_history.enabled,
                    allow_force_pushes: .allow_force_pushes.enabled,
-                   allow_deletions: .allow_deletions.enabled}')
-          want=$(jq --arg b "$branch" '.protection' "$expected")
+                   allow_deletions: .allow_deletions.enabled,
+                   required_status_checks: (if .required_status_checks
+                     then {strict: .required_status_checks.strict,
+                           contexts: (.required_status_checks.contexts | sort)}
+                     else null end)}')
+          want=$(jq --arg b "$branch" '.protection
+                 | if .required_status_checks
+                   then .required_status_checks.contexts |= sort
+                   else . end' "$expected")
           if [ "$actual" != "$want" ]; then
             echo "::error::Branch protection drift on '$branch'."
             echo "expected: $want"

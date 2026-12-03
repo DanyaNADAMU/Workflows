@@ -1,0 +1,111 @@
+name: Changelog Guard
+
+# Author-time CHANGELOG check. The release precheck already refuses a tag whose
+# version section is missing, but by then the author has forgotten what changed
+# and writes the section from the diff — which is how changelogs rot. This check
+# moves the obligation to the pull request that makes the change.
+#
+# Behaviour: a PR that touches behavioural paths without touching CHANGELOG.md
+# fails with a pointer at `## [Unreleased]`. The `skip-changelog` label is the
+# documented escape hatch for changes with no user-visible effect.
+#
+# Caller pattern (job in the calling repository):
+#   changelog-guard:
+#     if: github.event_name == 'pull_request'
+#     permissions:
+#       contents: read
+#       pull-requests: read
+#     uses: Danyanadamu/Workflows/.github/workflows/changelog-guard.yml@v1
+#     with:
+#       pr_number: ${{ github.event.pull_request.number }}
+#       base_sha: ${{ github.event.pull_request.base.sha }}
+#       head_sha: ${{ github.event.pull_request.head.sha }}
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: Pull request number (for the skip label)
+        type: string
+        required: true
+      base_sha:
+        description: Base commit of the pull request
+        type: string
+        required: true
+      head_sha:
+        description: Head commit of the pull request
+        type: string
+        required: true
+      class:
+        description: Project class from AGENTS.md front-matter
+        type: string
+        default: service
+      code_paths:
+        description: Comma-separated path prefixes that require a CHANGELOG entry
+        type: string
+        default: "src/,container/,cmd/,internal/,pkg/"
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  guard:
+    if: inputs.class != 'content'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr_number }}
+          BASE: ${{ inputs.base_sha }}
+          HEAD: ${{ inputs.head_sha }}
+          CODE_PATHS: ${{ inputs.code_paths }}
+        run: |
+          set -euo pipefail
+
+          labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name')
+          if printf '%s\n' "$labels" | grep -qx 'skip-changelog'; then
+            echo "skip-changelog label present: guard bypassed for this PR"
+            exit 0
+          fi
+
+          git diff --name-only "$BASE" "$HEAD" > changed.txt
+          if [ ! -s changed.txt ]; then
+            echo "empty diff: nothing to document"
+            exit 0
+          fi
+
+          code=0
+          IFS=',' read -r -a prefixes <<< "$CODE_PATHS"
+          while IFS= read -r f; do
+            for p in "${prefixes[@]}"; do
+              p=$(printf '%s' "$p" | tr -d ' ')
+              [ -z "$p" ] && continue
+              case "$f" in
+                "$p"*) code=1 ;;
+              esac
+            done
+            case "$f" in
+              Containerfile|Dockerfile|Containerfile.*|Dockerfile.*) code=1 ;;
+            esac
+          done < changed.txt
+
+          if [ "$code" -eq 0 ]; then
+            echo "no behavioural paths changed: changelog not required"
+            exit 0
+          fi
+
+          if grep -qx 'CHANGELOG.md' changed.txt; then
+            echo "behaviour changed and CHANGELOG.md is updated"
+            exit 0
+          fi
+
+          echo "::error::behavioural change without a CHANGELOG entry — add a line under '## [Unreleased]', or label the PR 'skip-changelog' when nothing user-visible changed"
+          exit 1

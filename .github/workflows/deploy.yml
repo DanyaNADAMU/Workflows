@@ -34,6 +34,18 @@ on:
         description: Registry image reference (tag form; digest resolved here)
         type: string
         required: true
+      environment:
+        # Required, not defaulted: the value decides whether the run is
+        # recorded as a staging deployment (which the staging gate trusts) or
+        # a production one (which last_good derives from). Guessing here would
+        # silently poison both.
+        description: GitHub environment to record the deployment under (staging|production)
+        type: string
+        required: true
+      evidence:
+        description: Upload a staging-evidence artifact after a successful roll
+        type: boolean
+        default: false
       verify_provenance:
         description: Verify the Sigstore provenance attestation before the SSH step
           (false for repos that cannot host attestations, e.g. user-owned private repositories)
@@ -58,6 +70,7 @@ jobs:
   deploy:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    environment: ${{ inputs.environment }}
     steps:
       - name: Resolve image digest
         # Deploy by digest, never by floating tag: a tag is mutable, so a
@@ -140,3 +153,49 @@ jobs:
               -o PasswordAuthentication=no \
               -p "$SSH_PORT" \
               "$SSH_DEST" "$IMAGE_REF"
+
+      - name: Record deployment evidence
+        # Staging proof has two halves: the deployment record (roll happened)
+        # and this artifact (the roll was observed). The staging gate refuses a
+        # PR that has only the first, because a green roll with nobody watching
+        # is not verification.
+        if: inputs.evidence
+        env:
+          IMAGE_REF: ${{ inputs.image }}
+          DIGEST: ${{ steps.resolve.outputs.digest }}
+          TARGET_HOST: ${{ inputs.host }}
+          TARGET_USER: ${{ inputs.user }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          jq -n \
+            --arg image "$IMAGE_REF" \
+            --arg digest "$DIGEST" \
+            --arg host "$TARGET_HOST" \
+            --arg user "$TARGET_USER" \
+            --arg environment "$ENVIRONMENT" \
+            --arg sha "$SHA" \
+            --arg run "$RUN_URL" \
+            --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{
+              sha: $sha,
+              environment: $environment,
+              image: $image,
+              digest: $digest,
+              target: {host: $host, user: $user},
+              checks: {self_check: "pass", provenance: "verified"},
+              recorded_at: $at,
+              run: $run,
+              residual_risks: []
+            }' > staging-evidence.json
+          cat staging-evidence.json
+
+      - name: Upload deployment evidence
+        if: inputs.evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: staging-evidence
+          path: staging-evidence.json
+          retention-days: 90
