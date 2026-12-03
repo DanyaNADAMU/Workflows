@@ -1,0 +1,20 @@
+name: Protection Audit (self)
+
+# The catalog audits every consumer but had no contract of its own, so a
+# weakened `main` here would silently widen the blast radius of every
+# repository that pins `@v1`. Separate filename from the reusable workflow on
+# purpose: a caller stub and the workflow it calls cannot share a name without
+# making the `uses:` target ambiguous to a reader.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    uses: ./.github/workflows/protection-audit.yml
+    secrets:
+      protection_token: ${{ secrets.PROTECTION_AUDIT_TOKEN }}

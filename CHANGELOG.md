@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Recording had to be explicit: without `environment:` GitHub stores no
   deployment at all, which is why neither gate nor rollback could be built
   before.
+- **The catalog now audits itself**: a `protection-expected.json` contract and
+  a weekly self-audit stub. Every consumer pins `@v1`; a weakened `main` here
+  would widen the blast radius of all of them at once, and it was the one
+  repository with no contract.
 - **`protection-audit.yml` projects `required_status_checks`**: the contract
   could previously drift by deleting the one setting that actually blocks a
   merge, and the audit would still report no drift. Contexts are sorted on
