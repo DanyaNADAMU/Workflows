@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`sast.yml` works for private callers**: CodeQL reads its own workflow run
+  to report status, which a private repository does not grant implicitly, so
+  the analyzer failed as a configuration error. The reusable workflow now
+  requests `actions: read`.
+
+### Fixed
 - **`task-gate.yml` can read the private tracker.** The tracker holds tasks for
   private repositories, so it is private; a caller outside it now supplies the
   `tasks_token` secret (fine-grained PAT, `contents:read` on `Tasks`), while the

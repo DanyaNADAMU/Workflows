@@ -24,6 +24,11 @@ on:
 permissions:
   contents: read
   security-events: write
+  # CodeQL reads its own run to report status. A public repository allows that
+  # implicitly; a private caller (the tracker holds tasks for private
+  # repositories) does not, and the analyzer then fails as a configuration
+  # error instead of a finding.
+  actions: read
 
 jobs:
   analyze:
