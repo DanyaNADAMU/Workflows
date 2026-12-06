@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as unversioned. Content class: there is no runtime to stage.
 
 ### Added
+- **`task-gate.yml`**: the reusable commit gate. Every commit must name an open
+  task with a `Refs: T-XXXX` trailer and a touched `docs/plans/*.md` must keep
+  an honest header. The rule is `tasks.core.gate` from the public `Tasks`
+  tracker, checked out at the ref the caller names, so the hook and CI cannot
+  drift; statuses come from the signed nightly journal, so CI needs no
+  credentials and a task born since the last export is *unknown* rather than
+  fatal (`--allow-unknown`). Closed task ids are still refused.
 - **`staging-gate.yml`**: required status check that refuses to let a PR reach
   `main` without proof that *this* head SHA ran on staging — a successful
   `staging` Deployment record plus a `staging-evidence` artifact. Two bypasses

@@ -1,0 +1,69 @@
+name: Task Gate
+
+# Reusable commit gate, invoked as
+#   uses: Danyanadamu/Workflows/.github/workflows/task-gate.yml@v1.2
+#
+# One rule, three checkpoints: `commit-msg`, `pre-push`, and this job. Every
+# commit names an open task with `Refs: T-XXXX`; a touched plan keeps an honest
+# header (Status, Last touched, Task link when active). The rule is
+# `tasks.core.gate` in the public `Tasks` tracker, so it cannot drift between
+# the hook and CI.
+#
+# CI resolves statuses from the journal the tracker exports nightly, not from
+# GitHub: the journal is the only source that is signed, offline and free of
+# credentials. A task created after the last export is therefore *unknown* here
+# and allowed (`--allow-unknown`); the local `commit-msg` hook already checked
+# it against the live tracker. Closed ids are still refused.
+#
+# The caller must check out with `fetch-depth: 0` so the range is complete.
+on:
+  workflow_call:
+    inputs:
+      range:
+        description: Git range to gate (default resolves against origin/main)
+        required: false
+        type: string
+        default: ""
+      tasks_ref:
+        description: Ref of Danyanadamu/Tasks that carries the gate and the journal
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the caller
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Checkout the tracker
+        # The tracker owns the rule and the journal, so the gate that runs here
+        # is byte-identical to the one in the hooks.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: Danyanadamu/Tasks
+          ref: ${{ inputs.tasks_ref }}
+          path: .tasks
+          persist-credentials: false
+
+      - name: Run the gate
+        env:
+          RANGE: ${{ inputs.range }}
+          TRACKER: ${{ github.workspace }}/.tasks
+        run: |
+          set -euo pipefail
+          args="--offline --allow-unknown --repo-root ${GITHUB_WORKSPACE}"
+          if [ -n "$RANGE" ]; then
+            args="$args --range $RANGE"
+          fi
+          # The tracker's own commits are exempt from nothing here: the journal
+          # snapshot commit is recognised by its subject and paths inside the
+          # rule itself.
+          "$TRACKER/bin/taskctl" gate $args
