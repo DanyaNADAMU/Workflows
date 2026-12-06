@@ -9,6 +9,10 @@ name: Task Gate
 # `tasks.core.gate` in the public `Tasks` tracker, so it cannot drift between
 # the hook and CI.
 #
+# The tracker is private (it carries tasks for private repositories), so a
+# caller outside it supplies `tasks_token`; the tracker itself uses its own
+# GITHUB_TOKEN.
+#
 # CI resolves statuses from the journal the tracker exports nightly, not from
 # GitHub: the journal is the only source that is signed, offline and free of
 # credentials. A task created after the last export is therefore *unknown* here
@@ -18,6 +22,14 @@ name: Task Gate
 # The caller must check out with `fetch-depth: 0` so the range is complete.
 on:
   workflow_call:
+    # The tracker is private: it holds tasks for private repositories. A caller
+    # that is not the tracker must pass a read-only token (fine-grained PAT,
+    # contents:read on Danyanadamu/Tasks). The tracker itself passes its own
+    # GITHUB_TOKEN, which already reads itself.
+    secrets:
+      tasks_token:
+        description: Read-only token for Danyanadamu/Tasks (contents:read)
+        required: false
     inputs:
       range:
         description: Git range to gate (default resolves against origin/main)
@@ -51,6 +63,7 @@ jobs:
           repository: Danyanadamu/Tasks
           ref: ${{ inputs.tasks_ref }}
           path: .tasks
+          token: ${{ secrets.tasks_token || github.token }}
           persist-credentials: false
 
       - name: Run the gate

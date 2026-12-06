@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`task-gate.yml` can read the private tracker.** The tracker holds tasks for
+  private repositories, so it is private; a caller outside it now supplies the
+  `tasks_token` secret (fine-grained PAT, `contents:read` on `Tasks`), while the
+  tracker itself passes its own `GITHUB_TOKEN`. The workflow header says so.
+
 ### Changed
 - **`AGENTS.md` carries the ruleset marker** (`ruleset: 2`, `class: content`),
   so `repo-audit.sh` can tell this repository's state instead of reporting it

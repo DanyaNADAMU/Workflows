@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "source_commit": "7d29162ea7b58badca6fb69eb2207a5b41ffc9c6",
+  "git_object_format": "sha1",
+  "payload_format": "git-commit-id-v1",
+  "submitted_at": "2026-12-06T15:31:55Z",
+  "proof": "7d29162ea7b58badca6fb69eb2207a5b41ffc9c6.ots",
+  "source_ref": "refs/heads/feat/T-0004-task-gate-private",
+  "triggers": [
+    "max_age"
+  ]
+}
