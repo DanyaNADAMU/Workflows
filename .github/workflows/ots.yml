@@ -2,7 +2,8 @@ name: OpenTimestamps Daily Upgrade & Verify
 
 # Reusable OTS anchoring job, invoked as
 #   uses: Danyanadamu/Workflows/.github/workflows/ots.yml@v1
-# with `secrets: inherit` (BTC_GETBLOCK_KEY) from the calling repository.
+# with `secrets: inherit` (BTC_GETBLOCK_KEY, optional) from the calling
+# repository, and `with: force: true` to re-anchor on demand.
 # GitHub is the sole origin for every repository, so daily anchoring cron
 # lives here in Actions: the GitHub push credentials exist only in GitHub,
 # and the right to write lives where the write happens.
@@ -11,10 +12,22 @@ name: OpenTimestamps Daily Upgrade & Verify
 # and `ots/*` tag pushes are the only sanctioned force path for OTS rebases.
 on:
   workflow_call:
+    inputs:
+      force:
+        # A manual re-anchor: stamp the tip of `main` even though the
+        # max-age window has not opened yet. Callers forward it from their
+        # own `workflow_dispatch`, and the daily `schedule` never sets it —
+        # an ordinary cron run must stay on the policy cadence.
+        description: Re-anchor now, ignoring the max-age policy window
+        type: boolean
+        default: false
     secrets:
       btc_getblock_key:
+        # Optional by design: only some callers provision the second oracle.
+        # When it is absent the cross-check below says so explicitly instead
+        # of silently comparing against nothing.
         description: GetBlock API endpoint URL (shared node key-in-path form)
-        required: true
+        required: false
 
 permissions:
   # contents: write is needed to push upgraded .ots proofs back to main.
@@ -54,9 +67,19 @@ jobs:
         run: git ots upgrade
 
       - name: Run timestamping if due
-        # || true: `git ots run` exits non-zero when nothing is due; a day
-        # without new attestations is success, not failure.
-        run: git ots run || true
+        # || true on the scheduled path: `git ots run` exits non-zero when
+        # nothing is due, and a day without new attestations is success.
+        # A forced run is the opposite: it must stamp, so a failure there is
+        # a real failure and is not swallowed.
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ "$FORCE" = "true" ]; then
+            echo "forced re-anchor: stamping the tip of main regardless of the policy window"
+            git -c ots.maxage=1s ots run
+          else
+            git ots run || true
+          fi
 
       - name: Configure Bitcoin node RPC for chain verification
         # Public read-only community bitcoind (its credentials are published
@@ -126,6 +149,10 @@ jobs:
         env:
           BTC_GETBLOCK_KEY: ${{ secrets.btc_getblock_key }}
         run: |
+          if [ -z "${BTC_GETBLOCK_KEY:-}" ]; then
+            echo "::warning::BTC_GETBLOCK_KEY is not set in this repository — cross-check falls back to a single oracle (bitcoinrpc.xyz)"
+            exit 0
+          fi
           python3 - <<'EOF'
           import json, os, re, sys, urllib.request, base64
 
