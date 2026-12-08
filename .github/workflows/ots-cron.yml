@@ -1,0 +1,31 @@
+name: OpenTimestamps Daily Upgrade & Verify
+
+# Caller stub: the catalog's own history is anchored by the same job it
+# publishes to everyone else. The GetBlock endpoint URL stays in this
+# repository's secrets — public workflows hold zero secrets by design.
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        # Re-anchor the tip of main now instead of waiting for the max-age
+        # window. Used after a cleanup that retired dead proofs.
+        description: Re-anchor main now, ignoring the policy window
+        type: boolean
+        default: false
+
+jobs:
+  ots:
+    # contents: write is the right ots.yml needs to push upgraded proofs
+    # back to main; granted here so the caller, not the catalog, owns it.
+    permissions:
+      contents: write
+    # Same repository: the reusable workflow is called by path, not through
+    # the published tag, so a change here is anchored by the commit that
+    # contains it rather than lagging behind the last re-sign.
+    uses: ./.github/workflows/ots.yml
+    with:
+      force: ${{ inputs.force || false }}
+    secrets:
+      btc_getblock_key: ${{ secrets.BTC_GETBLOCK_KEY }}
