@@ -211,10 +211,27 @@ jobs:
           EOF
 
       - name: Push upgraded proofs and tags back
-        # Both pushes tolerate failure: a proof that cannot reach the origin
-        # today is simply re-upgraded by tomorrow's cron — anchoring is
-        # idempotent, so a transient push failure must not red the job
-        # after the strict verification gates already passed.
+        # A transient push failure is tolerated: the proof stays pending and
+        # tomorrow's run upgrades it again, so anchoring is idempotent.
+        #
+        # A repository rule is not transient. When `main` requires verified
+        # signatures the bot's commit is rejected with GH013 on every run;
+        # `|| true` hid that, the job stayed green, and nothing was ever
+        # anchored. The failure must be visible instead of silent.
         run: |
-          git push origin HEAD:${{ github.ref_name }} || true
-          git push origin 'refs/tags/ots/*:refs/tags/ots/*' || true
+          push_or_fail() {
+            if out=$(git push origin "$@" 2>&1); then
+              printf '%s\n' "$out"
+              return 0
+            fi
+            printf '%s\n' "$out"
+            case "$out" in
+              *GH013*|*"rule violations"*)
+                echo "::error::push rejected by a repository rule; the proof cannot reach main until the rule allows this job"
+                return 1 ;;
+            esac
+            echo "::warning::push failed transiently; the next run re-anchors"
+            return 0
+          }
+          push_or_fail HEAD:${{ github.ref_name }}
+          push_or_fail 'refs/tags/ots/*:refs/tags/ots/*'
