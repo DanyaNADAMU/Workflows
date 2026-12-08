@@ -1,43 +1,36 @@
 name: Task Gate
 
 # Reusable commit gate, invoked as
-#   uses: Danyanadamu/Workflows/.github/workflows/task-gate.yml@v1.2
+#   uses: Danyanadamu/Workflows/.github/workflows/task-gate.yml@v1
 #
-# One rule, three checkpoints: `commit-msg`, `pre-push`, and this job. Every
-# commit names an open task with `Refs: T-XXXX`; a touched plan keeps an honest
-# header (Status, Last touched, Task link when active). The rule is
-# `tasks.core.gate` in the public `Tasks` tracker, so it cannot drift between
-# the hook and CI.
+# Two checkpoints already ran locally: `commit-msg` refused a bad message and
+# `pre-push` refused a bad range. This job is the third, and the only one a
+# `--no-verify` or a commit fetched from elsewhere cannot skip.
 #
-# The tracker is private (it carries tasks for private repositories), so a
-# caller outside it supplies `tasks_token`; the tracker itself uses its own
-# GITHUB_TOKEN.
+# The rule lives in the private `Tracker` repository
+# (`tracker gate --ci`), so CI and the hooks run the same code instead of two
+# implementations of the same sentence. The caller supplies a read-only token
+# for `Tracker`; it holds tasks for private repositories, so it cannot be
+# public.
 #
-# CI resolves statuses from the journal the tracker exports nightly, not from
-# GitHub: the journal is the only source that is signed, offline and free of
-# credentials. A task created after the last export is therefore *unknown* here
-# and allowed (`--allow-unknown`); the local `commit-msg` hook already checked
-# it against the live tracker. Closed ids are still refused.
-#
-# The caller must check out with `fetch-depth: 0` so the range is complete.
+# `--allow-closed` is deliberate: a task is closed after its work merges, so a
+# range that is re-checked later (a rebase, a re-run) still cites a task that
+# is now in `done/`. The local hook enforced openness at commit time; CI is
+# verifying the citation, not re-litigating the moment it was written.
 on:
   workflow_call:
-    # The tracker is private: it holds tasks for private repositories. A caller
-    # that is not the tracker must pass a read-only token (fine-grained PAT,
-    # contents:read on Danyanadamu/Tasks). The tracker itself passes its own
-    # GITHUB_TOKEN, which already reads itself.
     secrets:
-      tasks_token:
-        description: Read-only token for Danyanadamu/Tasks (contents:read)
-        required: false
+      tracker_token:
+        description: Read-only token for Danyanadamu/Tracker (contents:read)
+        required: true
     inputs:
       range:
         description: Git range to gate (default resolves against origin/main)
         required: false
         type: string
         default: ""
-      tasks_ref:
-        description: Ref of Danyanadamu/Tasks that carries the gate and the journal
+      tracker_ref:
+        description: Ref of Danyanadamu/Tracker that carries the gate
         required: false
         type: string
         default: main
@@ -51,32 +44,29 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout the caller
+        # Full history: the range must be complete, and a shallow clone makes
+        # `rev-list` silently short.
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Checkout the tracker
-        # The tracker owns the rule and the journal, so the gate that runs here
-        # is byte-identical to the one in the hooks.
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: Danyanadamu/Tasks
-          ref: ${{ inputs.tasks_ref }}
-          path: .tasks
-          token: ${{ secrets.tasks_token || github.token }}
+          repository: Danyanadamu/Tracker
+          ref: ${{ inputs.tracker_ref }}
+          path: .tracker
+          token: ${{ secrets.tracker_token }}
           persist-credentials: false
 
       - name: Run the gate
         env:
           RANGE: ${{ inputs.range }}
-          TRACKER: ${{ github.workspace }}/.tasks
+          REPO: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
-          args="--offline --allow-unknown --repo-root ${GITHUB_WORKSPACE}"
-          if [ -n "$RANGE" ]; then
-            args="$args --range $RANGE"
+          if [ -z "$RANGE" ]; then
+            git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
+            RANGE="origin/main..HEAD"
           fi
-          # The tracker's own commits are exempt from nothing here: the journal
-          # snapshot commit is recognised by its subject and paths inside the
-          # rule itself.
-          "$TRACKER/bin/taskctl" gate $args
+          .tracker/bin/tracker gate --ci "$REPO" --range "$RANGE" --allow-closed
