@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.3.0] - 2026-12-21
+
+### Fixed
+- **`staging-gate.yml` requests `checks: read` and paginates `check-runs`**:
+  rules-only PRs call `GET /repos/{owner}/{repo}/commits/{ref}/check-runs`,
+  which failed with HTTP 403 (`Resource not accessible by integration`) when
+  `GITHUB_TOKEN` lacked `checks: read`. The workflow now declares `checks: read`
+  (callers must grant it too) and paginates the response with `--paginate`.
+- **`ots.yml` surfaces rule-violation push failures (`#17`) and makes
+  `btc_getblock_key` optional with a warning (`#15`)**, plus adds the `force`
+  `workflow_dispatch` input (`#15`).
+
 ### Fixed
 - **`sast.yml` works for private callers**: CodeQL reads its own workflow run
   to report status, which a private repository does not grant implicitly, so
