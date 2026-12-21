@@ -26,9 +26,10 @@ name: Staging Gate
 #     permissions:
 #       contents: read
 #       actions: read
+#       checks: read
 #       deployments: read
 #       pull-requests: read
-#     uses: Danyanadamu/Workflows/.github/workflows/staging-gate.yml@v1
+#     uses: Danyanadamu/Workflows/.github/workflows/staging-gate.yml@v1.3.0
 #     with:
 #       pr_number: ${{ github.event.pull_request.number }}
 #       head_sha: ${{ github.event.pull_request.head.sha }}
@@ -55,6 +56,9 @@ on:
 permissions:
   contents: read
   actions: read
+  # Required for GET /repos/{owner}/{repo}/commits/{ref}/check-runs in
+  # rules-only mode; without it GitHub returns HTTP 403.
+  checks: read
   deployments: read
   pull-requests: read
 
@@ -121,8 +125,8 @@ jobs:
           REQUIRED: ${{ inputs.required_checks }}
         run: |
           set -euo pipefail
-          gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" > checks.json
-          jq -r '.check_runs[] | [.name, .conclusion] | @tsv' checks.json > checks.tsv
+          gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" --paginate \
+            --jq '.check_runs[] | [.name, .conclusion] | @tsv' > checks.tsv
           missing=0
           IFS=',' read -r -a wanted <<< "$REQUIRED"
           for name in "${wanted[@]}"; do
