@@ -1,7 +1,7 @@
 name: Main Protection Audit
 
 # Reusable configuration-drift auditor for repository rulesets, invoked as
-#   uses: Danyanadamu/Workflows/.github/workflows/protection-audit.yml@v1.4.0
+#   uses: Danyanadamu/Workflows/.github/workflows/protection-audit.yml@v1.4.1
 # The branch and release-tag rulesets are manual state on GitHub's side:
 # nothing reconciles them with the rules the repositories document. This
 # workflow diffs the ACTUAL active rulesets against the EXPECTED contract
@@ -22,7 +22,7 @@ on:
         default: .github/protection-expected.json
     secrets:
       protection_token:
-        description: Optional fine-grained read-only PAT with Repository permissions -> Administration: Read-only
+        description: "Optional fine-grained read-only PAT with Repository permissions -> Administration: Read-only"
         required: false
 
 permissions:
