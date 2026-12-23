@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.4.1] - 2026-12-23
+
+### Fixed
+- **`protection-audit.yml`**: quote the `protection_token` input description
+  so the colon in `Administration: Read-only` parses cleanly as YAML.
+
 ## [v1.4.0] - 2026-12-23
 
 ### Changed
