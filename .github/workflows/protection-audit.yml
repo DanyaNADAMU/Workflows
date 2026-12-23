@@ -1,22 +1,18 @@
 name: Main Protection Audit
 
-# Reusable configuration-drift auditor for the main-branch protection
-# invariant, invoked as
-#   uses: Danyanadamu/Workflows/.github/workflows/protection-audit.yml@v1.1
-# The branch-protection rules ("no force pushes, no deletions, linear
-# history, enforce for admins") and the release-tag ruleset are manual
-# state on GitHub's side: nothing reconciles them with the rules the
-# repositories document. This workflow diffs the ACTUAL settings against
-# the EXPECTED ones committed by the caller in `.github/protection-expected.json`
-# and goes red on any drift, so a silently flipped setting surfaces as a
-# failing run instead of a discovered-after-the-fact rewrite.
+# Reusable configuration-drift auditor for repository rulesets, invoked as
+#   uses: Danyanadamu/Workflows/.github/workflows/protection-audit.yml@v1.4.0
+# The branch and release-tag rulesets are manual state on GitHub's side:
+# nothing reconciles them with the rules the repositories document. This
+# workflow diffs the ACTUAL active rulesets against the EXPECTED contract
+# committed by the caller in `.github/protection-expected.json` and goes
+# red on any drift (missing ruleset, inactive enforcement, wrong ref
+# pattern, missing rules, or extra rules).
 #
-# Reading branch protection needs repository administration rights, which
-# the GITHUB_TOKEN can never hold — the caller passes a dedicated
-# read-only fine-grained PAT (administration: read ONLY) as `protection_token`.
-# The token is OPTIONAL on purpose: until it is provisioned the job stays
-# green with a loud warning annotation, not red, so wiring the audit never
-# blocks pipelines.
+# Defaults to `${{ github.token }}` (`contents: read`). If GitHub refuses
+# to let the default token read rulesets on a caller's repository (HTTP
+# 401/403), the job emits an actionable warning naming the exact fine-grained
+# PAT permission (`Administration: Read-only`) and secret (`PROTECTION_AUDIT_TOKEN`).
 on:
   workflow_call:
     inputs:
@@ -26,7 +22,7 @@ on:
         default: .github/protection-expected.json
     secrets:
       protection_token:
-        description: Fine-grained read-only PAT with administration:read for this repo
+        description: Optional fine-grained read-only PAT with Repository permissions -> Administration: Read-only
         required: false
 
 permissions:
@@ -42,79 +38,242 @@ jobs:
         # tree: audited together with the workflows that depend on it.
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Diff actual protection against expected
+      - name: Diff actual rulesets against expected
         env:
           PAT: ${{ secrets.protection_token }}
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EXPECTED_PATH: ${{ inputs.expected_path }}
         run: |
           set -euo pipefail
-          if [ -z "$PAT" ]; then
-            echo "::warning::protection_token secret is not set — skipping the protection audit. Provision a read-only fine-grained PAT (administration:read) and set the secret to enable drift detection."
-            exit 0
-          fi
+
           repo="$GITHUB_REPOSITORY"
-          expected="${{ inputs.expected_path }}"
+          expected="$EXPECTED_PATH"
+          default_branch="${DEFAULT_BRANCH:-main}"
+
           if [ ! -f "$expected" ]; then
-            echo "::error::$expected is missing: commit the expected protection contract before enabling the audit"
+            echo "::error::$expected is missing: commit the expected ruleset contract before enabling the audit"
             exit 1
           fi
-          branch=$(jq -r '.branch // "main"' "$expected")
-          api() { curl -sf -H "Authorization: Bearer $PAT" -H "Accept: application/vnd.github+json" "$1"; }
 
-          # --- branch protection ---
-          # required_status_checks is projected too, because it is the only
-          # part of the contract that actually blocks a merge. Without it the
-          # staging gate could be silently removed and the audit would still
-          # report "no drift". Contexts are sorted on both sides so the
-          # comparison is order-insensitive.
-          actual=$(api "https://api.github.com/repos/$repo/branches/$branch/protection" \
-            | jq '{enforce_admins: .enforce_admins.enabled,
-                   required_linear_history: .required_linear_history.enabled,
-                   allow_force_pushes: .allow_force_pushes.enabled,
-                   allow_deletions: .allow_deletions.enabled,
-                   required_status_checks: (if .required_status_checks
-                     then {strict: .required_status_checks.strict,
-                           contexts: (.required_status_checks.contexts | sort)}
-                     else null end)}')
-          want=$(jq --arg b "$branch" '.protection
-                 | if .required_status_checks
-                   then .required_status_checks.contexts |= sort
-                   else . end' "$expected")
-          if [ "$actual" != "$want" ]; then
-            echo "::error::Branch protection drift on '$branch'."
-            echo "expected: $want"
-            echo "actual:   $actual"
+          # Reject the retired classic branch-protection contract explicitly
+          # instead of silently treating missing ruleset sections as empty.
+          if jq -e 'has("protection") and (has("branch_ruleset") | not)' "$expected" >/dev/null; then
+            echo "::error::$expected uses the legacy classic branch-protection schema (.protection). Migrate it to .branch_ruleset and .tag_ruleset."
             exit 1
           fi
-          echo "branch protection OK: $actual"
 
-          # --- release tag ruleset ---
-          # The LIST endpoint returns only id/name/target/enforcement, and the
-          # per-repository rulesets page has no conditions at all, so a
-          # listing cannot prove which refs a ruleset covers. Selection
-          # therefore goes by target and the pattern is verified on the
-          # ruleset fetched by id, which does return `conditions`.
-          pattern=$(jq -r '.tag_ruleset.include[0]' "$expected")
-          want_rules=$(jq -c '.tag_ruleset.rules | sort' "$expected")
-          ruleset=""
-          for id in $(api "https://api.github.com/repos/$repo/rulesets?per_page=100" \
-                        | jq -r '.[] | select(.target == "tag") | .id'); do
-            candidate=$(api "https://api.github.com/repos/$repo/rulesets/$id")
-            if [ "$(echo "$candidate" \
-                   | jq -r --arg p "$pattern" '.conditions.ref_name.include // [] | if index($p) then "yes" else "no" end')" = "yes" ]; then
-              ruleset=$candidate
-              break
+          for section in branch_ruleset tag_ruleset; do
+            if ! jq -e --arg s "$section" '
+              has($s) and (.[$s] | type == "object") and
+              (.[$s].include | type == "array" and length > 0 and all(type == "string")) and
+              (.[$s].rules | type == "array" and all(type == "string"))
+            ' "$expected" >/dev/null; then
+              echo "::error::$expected is missing a valid '$section' object ({include: [string, ...], rules: [string, ...]})."
+              exit 1
             fi
           done
-          if [ -z "$ruleset" ]; then
-            echo "::error::No active tag ruleset matching '$pattern' — release tags are unprotected (force-move/delete possible)."
+
+          if [ -n "$PAT" ]; then
+            TOKEN="$PAT"
+            TOKEN_SOURCE="protection_token"
+          else
+            TOKEN="$GH_TOKEN"
+            TOKEN_SOURCE="github.token"
+          fi
+          echo "Reading rulesets for $repo using $TOKEN_SOURCE"
+
+          tmp_dir=$(mktemp -d)
+          trap 'rm -rf "$tmp_dir"' EXIT
+
+          api_get() {
+            local url="$1"
+            local out="$2"
+            curl -sS -o "$out" -w "%{http_code}" \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "$url"
+          }
+
+          handle_http_error() {
+            local code="$1"
+            local url="$2"
+            local body="$3"
+            if [ "$code" = "200" ]; then
+              return 0
+            fi
+            local msg
+            msg=$(jq -r '.message // empty' "$body" 2>/dev/null || true)
+            if [ -z "$msg" ]; then
+              msg="$(head -c 300 "$body" | tr '\n' ' ')"
+            fi
+            if [ "$code" = "401" ] || [ "$code" = "403" ]; then
+              if [ "$TOKEN_SOURCE" = "github.token" ]; then
+                echo "::warning::Cannot read rulesets for $repo with default github.token (HTTP $code: $msg). Create a fine-grained PAT at GitHub -> Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens scoped to $repo with Repository permissions -> Administration: Read-only, then store it as repository secret PROTECTION_AUDIT_TOKEN (Settings -> Secrets and variables -> Actions) and pass it as protection_token."
+                exit 0
+              fi
+              echo "::error::protection_token cannot read rulesets for $repo (HTTP $code: $msg). Verify the fine-grained PAT is not expired, is scoped to $repo, and grants Repository permissions -> Administration: Read-only."
+              exit 1
+            fi
+            echo "::error::GitHub API request failed for $url (HTTP $code: $msg)"
+            exit 1
+          }
+
+          # List all rulesets with pagination. The LIST endpoint returns only
+          # id/name/target/enforcement — no conditions and no rules — so every
+          # candidate is fetched individually by id below.
+          rulesets_list="$tmp_dir/rulesets-list.json"
+          echo '[]' > "$rulesets_list"
+          page=1
+          while :; do
+            page_file="$tmp_dir/page-$page.json"
+            url="https://api.github.com/repos/$repo/rulesets?per_page=100&page=$page"
+            code=$(api_get "$url" "$page_file")
+            handle_http_error "$code" "$url" "$page_file"
+            count=$(jq 'length' "$page_file")
+            jq -s '.[0] + .[1]' "$rulesets_list" "$page_file" > "$tmp_dir/list-next.json"
+            mv "$tmp_dir/list-next.json" "$rulesets_list"
+            if [ "$count" -lt 100 ]; then
+              break
+            fi
+            page=$((page + 1))
+          done
+
+          # Fetch full detail for every ruleset id once so both branch and tag
+          # audits evaluate the real conditions.ref_name and rules arrays.
+          rulesets_detail="$tmp_dir/rulesets-detail.json"
+          echo '[]' > "$rulesets_detail"
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            detail_file="$tmp_dir/ruleset-$id.json"
+            url="https://api.github.com/repos/$repo/rulesets/$id"
+            code=$(api_get "$url" "$detail_file")
+            handle_http_error "$code" "$url" "$detail_file"
+            jq -s '.[0] + [.[1]]' "$rulesets_detail" "$detail_file" > "$tmp_dir/detail-next.json"
+            mv "$tmp_dir/detail-next.json" "$rulesets_detail"
+          done < <(jq -r '.[].id' "$rulesets_list")
+
+          failed=0
+
+          check_ruleset() {
+            local section="$1"
+            local label="$2"
+            local target="$3"
+
+            local expected_include want_rules
+            expected_include=$(jq -c --arg s "$section" '.[$s].include' "$expected")
+            want_rules=$(jq -c --arg s "$section" '[.[$s].rules[]] | unique | sort' "$expected")
+
+            local eval_json
+            eval_json=$(jq -c \
+              --arg target "$target" \
+              --arg default_branch "$default_branch" \
+              --argjson expected_include "$expected_include" \
+              '
+              def covers($p; $inc; $exc):
+                if ($target == "branch" and $p == "~DEFAULT_BRANCH") then
+                  (
+                    (($inc | index("~DEFAULT_BRANCH")) != null) or
+                    (($inc | index("~ALL")) != null) or
+                    (($inc | index("refs/heads/" + $default_branch)) != null)
+                  ) and (
+                    (($exc | index("~DEFAULT_BRANCH")) == null) and
+                    (($exc | index("~ALL")) == null) and
+                    (($exc | index("refs/heads/" + $default_branch)) == null)
+                  )
+                else
+                  (
+                    (($inc | index($p)) != null) or
+                    (($inc | index("~ALL")) != null)
+                  ) and (
+                    (($exc | index($p)) == null) and
+                    (($exc | index("~ALL")) == null)
+                  )
+                end;
+
+              [ .[] | select(.target == $target) ] as $all_target |
+              [ $all_target[]
+                | . as $r
+                | ($r.conditions.ref_name.include // []) as $inc
+                | ($r.conditions.ref_name.exclude // []) as $exc
+                | {
+                    id: $r.id,
+                    name: $r.name,
+                    enforcement: $r.enforcement,
+                    include: $inc,
+                    exclude: $exc,
+                    rules: ([($r.rules // [])[]?.type] | unique | sort),
+                    matches: (all($expected_include[]; covers(.; $inc; $exc)))
+                  }
+              ] as $annotated |
+              {
+                active_matches: [ $annotated[] | select(.matches and .enforcement == "active") ],
+                inactive_matches: [ $annotated[] | select(.matches and .enforcement != "active") ],
+                non_matching: [ $annotated[] | select(.matches | not) ]
+              }
+              ' "$rulesets_detail")
+
+            local active_count
+            active_count=$(echo "$eval_json" | jq '.active_matches | length')
+
+            if [ "$active_count" -eq 0 ]; then
+              local extra_info=""
+              local inactive_desc non_matching_desc
+              inactive_desc=$(echo "$eval_json" | jq -r '.inactive_matches | map("\"\(.name)\" (id=\(.id), enforcement=\(.enforcement))") | join(", ")')
+              non_matching_desc=$(echo "$eval_json" | jq -r '.non_matching | map("\"\(.name)\" (id=\(.id), include=\(.include | tojson), exclude=\(.exclude | tojson), enforcement=\(.enforcement))") | join(", ")')
+              if [ -n "$inactive_desc" ]; then
+                extra_info+=" Matching but not active: $inactive_desc."
+              fi
+              if [ -n "$non_matching_desc" ]; then
+                extra_info+=" Other $target rulesets (did not cover $expected_include): $non_matching_desc."
+              fi
+              if [ "$target" = "branch" ]; then
+                echo "::error::No active branch ruleset covering $expected_include (default branch '$default_branch').$extra_info Create or activate a branch ruleset in GitHub (Settings -> Rules -> Rulesets) covering $expected_include with rules $want_rules."
+              else
+                echo "::error::No active tag ruleset covering $expected_include — release tags are unprotected (force-move/delete possible).$extra_info Create or activate a tag ruleset in GitHub (Settings -> Rules -> Rulesets) covering $expected_include with rules $want_rules."
+              fi
+              failed=1
+              return 0
+            fi
+
+            local matched_desc got_rules missing extra exclude_warn
+            matched_desc=$(echo "$eval_json" | jq -r '.active_matches | map("\"\(.name)\" (id=\(.id))") | join(", ")')
+            got_rules=$(echo "$eval_json" | jq -c '[.active_matches[].rules[]] | unique | sort')
+            missing=$(jq -cn --argjson want "$want_rules" --argjson got "$got_rules" '$want - $got')
+            extra=$(jq -cn --argjson want "$want_rules" --argjson got "$got_rules" '$got - $want')
+            exclude_warn=$(echo "$eval_json" | jq -r '.active_matches[] | select((.exclude | length) > 0) | "\"\(.name)\" (id=\(.id), exclude=\(.exclude | tojson))"')
+
+            if [ -n "$exclude_warn" ]; then
+              echo "::warning::Active $label ruleset has non-empty exclude patterns: $exclude_warn"
+            fi
+
+            if [ "$missing" != "[]" ] || [ "$extra" != "[]" ]; then
+              local drift_parts=""
+              if [ "$missing" != "[]" ]; then
+                drift_parts+="missing rules: $missing"
+              fi
+              if [ "$extra" != "[]" ]; then
+                if [ -n "$drift_parts" ]; then
+                  drift_parts+="; "
+                fi
+                drift_parts+="extra rules: $extra"
+              fi
+              echo "::error::${label^} ruleset drift on $matched_desc covering $expected_include: $drift_parts (expected: $want_rules, actual: $got_rules). Update the ruleset in GitHub (Settings -> Rules -> Rulesets) or update $expected if the change is intentional."
+              failed=1
+              return 0
+            fi
+
+            echo "$label ruleset OK: $matched_desc $expected_include -> $got_rules"
+          }
+
+          check_ruleset "branch_ruleset" "branch" "branch"
+          check_ruleset "tag_ruleset" "tag" "tag"
+
+          if [ "$failed" -ne 0 ]; then
             exit 1
           fi
-          got_rules=$(echo "$ruleset" | jq -c '[.rules[].type] | sort')
-          if [ "$got_rules" != "$want_rules" ]; then
-            echo "::error::Tag ruleset drift for '$pattern'."
-            echo "expected rules: $want_rules"
-            echo "actual rules:   $got_rules"
-            exit 1
-          fi
-          echo "tag ruleset OK: $pattern -> $got_rules"
-          echo "protection audit OK: '$branch' and '$pattern' match the committed contract"
+
+          branch_inc=$(jq -c '.branch_ruleset.include' "$expected")
+          tag_inc=$(jq -c '.tag_ruleset.include' "$expected")
+          echo "protection audit OK: branch $branch_inc and tag $tag_inc match $expected"

@@ -30,7 +30,7 @@ in the calling repository's own secrets and travels in via
 | [`release-precheck.yml`](.github/workflows/release-precheck.yml) | Production-release gate: strict SemVer, CHANGELOG section, SSH tag-signature verification, ancestry from the production branch |
 | [`sast.yml`](.github/workflows/sast.yml) | CodeQL static analysis for callers with supported languages (free on public repos, first-party, no third-party trust root) |
 | [`scan-cron.yml`](.github/workflows/scan-cron.yml) | Scheduled re-scan of deployed image digests — post-push CVE drift becomes a red run and a patch-release signal |
-| [`protection-audit.yml`](.github/workflows/protection-audit.yml) | Drift audit of main-branch protection and the release-tag ruleset against the caller-committed expected contract |
+| [`protection-audit.yml`](.github/workflows/protection-audit.yml) | Drift audit of active main-branch and release-tag rulesets against the caller-committed expected contract |
 
 ## Consuming
 

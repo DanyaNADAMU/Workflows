@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.4.0] - 2026-12-23
+
+### Changed
+- **`protection-audit.yml` audits repository rulesets instead of classic branch protection**:
+  the classic `GET /repos/{owner}/{repo}/branches/{branch}/protection` endpoint
+  returns HTTP 404 on repositories protected solely by rulesets. The contract
+  schema is now `{branch_ruleset: {include, rules}, tag_ruleset: {include, rules}}`.
+  Both branch and tag rulesets are fetched by `id` (never trusting the listing
+  endpoint alone), checked for `enforcement == "active"` and matching
+  `conditions.ref_name` patterns (including non-matching exclusions), and both
+  checks run before exiting so one failure does not hide the other. Drift errors
+  name the ruleset(s), ID(s), missing/extra rules, and remediation steps.
+- **`protection-audit.yml` tries `github.token` (`contents: read`) by default**
+  instead of skipping immediately when `protection_token` is unset, and surfaces
+  HTTP status/message on API errors instead of failing silently with `curl -sf`.
+  When `github.token` lacks ruleset read access (HTTP 401/403), the warning names
+  the exact fine-grained PAT permission (`Administration: Read-only`) and secret
+  (`PROTECTION_AUDIT_TOKEN`).
+
 ## [v1.3.0] - 2026-12-21
 
 ### Fixed
