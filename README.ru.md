@@ -30,7 +30,7 @@ GitHub — **единственный origin** для всех репозито�
 | [`release-precheck.yml`](.github/workflows/release-precheck.yml) | Гейт продового релиза: строгий SemVer, секция в CHANGELOG, проверка SSH-подписи тега, происхождение от продовой ветки |
 | [`sast.yml`](.github/workflows/sast.yml) | Статический анализ кода (CodeQL) для репозиториев с поддерживаемыми языками (бесплатно на публичных репо, first-party) |
 | [`scan-cron.yml`](.github/workflows/scan-cron.yml) | Плановый повторный скан задеплоенных digest'ов — «дрейф» CVE после релиза превращается в красный прогон и сигнал к патч-релизу |
-| [`protection-audit.yml`](.github/workflows/protection-audit.yml) | Аудит дрейфа настроек: фактическая защита main и рулсет релизных тегов сверяются с зафиксированным в репозитории контрактом |
+| [`protection-audit.yml`](.github/workflows/protection-audit.yml) | Аудит дрейфа настроек: активные рулсеты основной ветки и релизных тегов сверяются с зафиксированным в репозитории контрактом |
 
 ## Подключение
 
