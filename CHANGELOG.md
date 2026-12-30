@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`LICENSE`: MIT.** The catalog was public with no licence file, which GitHub
+  reports as unclassified and a caller could not rely on. Callers copy workflow
+  YAML into their own repositories, so the permissive term is the one that makes
+  that copying legal without a conversation.
+
+
 ## [v1.4.1] - 2026-12-23
 
 ### Fixed
